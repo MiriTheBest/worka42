@@ -13,16 +13,18 @@ from datetime import datetime
 
 # Import utilities with fallback for direct script execution
 try:
-    from app.utils.params import parse_optional_int, parse_optional_bool
+    # CHANGED: import parse_str_list from params utils
+    from app.utils.params import parse_optional_int, parse_optional_bool, parse_str_list
     from app.utils.logging import logger
 
 except ImportError:
     # Fallback when running as script - create minimal implementations
-    import logging
+    import logging, json
     logger = logging.getLogger(__name__)
     
     def parse_optional_int(value, name, min_value=None, max_value=None):
-        if value is None:
+        # CHANGED: treat empty string as None (consistent with utils/params.py)
+        if value is None or (isinstance(value, str) and value.strip() == ""):  # CHANGED
             return None
         try:
             result = int(value)
@@ -33,9 +35,11 @@ except ImportError:
             return result
         except (ValueError, TypeError):
             raise ValueError(f"{name} must be a valid integer")
-    
+
     def parse_optional_bool(value, name):
         if value is None:
+            return None
+        if isinstance(value, str) and value.strip() == "":  # CHANGED: empty string -> None
             return None
         if isinstance(value, bool):
             return value
@@ -46,6 +50,91 @@ except ImportError:
             elif value in ('false', '0', 'no', 'off'):
                 return False
         raise ValueError(f"{name} must be a valid boolean")
+
+    # CHANGED: add a minimal parse_str_list fallback
+    def parse_str_list(
+        value,
+        name: str,
+        *,
+        allowed: Optional[List[str]] = None,
+        unique: bool = False,
+        lower: bool = False,
+        max_items: Optional[int] = None,
+    ) -> Optional[List[str]]:
+        if value is None:
+            return None
+
+        items: List[str] = []
+
+        if isinstance(value, list):
+            items = [str(v).strip() for v in value if v is not None and str(v).strip()]
+
+        elif isinstance(value, str):
+            s = value.strip()
+            if not s:
+                return None
+            parsed = False
+            if s.startswith("[") and s.endswith("]"):
+                try:
+                    jsonish = s if '"' in s else s.replace("'", '"')
+                    arr = json.loads(jsonish)
+                    if isinstance(arr, list):
+                        items = [str(v).strip() for v in arr if v is not None and str(v).strip()]
+                        parsed = True
+                except Exception:
+                    parsed = False
+            if not parsed:
+                items = [part.strip() for part in s.split(",") if part.strip()]
+
+        else:
+            s = str(value).strip()
+            if not s:
+                return None
+            items = [s]
+
+        if lower:
+            items = [it.lower() for it in items]
+
+        if max_items is not None and len(items) > max_items:
+            raise ValueError(f"'{name}' may contain at most {max_items} items (got {len(items)})")
+
+        if allowed is not None:
+            allowed_set = set(allowed if not lower else (a.lower() for a in allowed))
+            invalid = [it for it in items if it not in allowed_set]
+            if invalid:
+                raise ValueError(f"'{name}' contains invalid values: {invalid}. Allowed: {sorted(allowed_set)}")
+
+        if unique:
+            seen = set()
+            deduped: List[str] = []
+            for it in items:
+                if it not in seen:
+                    seen.add(it)
+                    deduped.append(it)
+            items = deduped
+
+        return items or None
+
+
+def validate_list_param(param_value, param_name: str) -> Optional[List[str]]:
+    """Validate and convert list parameters to handle both string and list inputs."""
+    if param_value is None:
+        return None
+
+    if isinstance(param_value, list):
+        return param_value
+
+    if isinstance(param_value, str):
+        if param_value.strip() == '':
+            return None
+        return [item.strip() for item in param_value.split(',') if item.strip()]
+
+    logger.warning(
+        "%s parameter received unexpected type %s, expected list or string. Returning None.",
+        param_name, type(param_value).__name__,
+    )
+    return None
+
     
     # Simple result cache implementation
     class ResultCache:
@@ -165,35 +254,42 @@ def validate_list_param(param_value, param_name: str) -> Optional[List[str]]:
     )
     return None
 
-# Example tool (get_recipe). Remove prints; use logger; keep output small and safe.
 @app.tool(
     name="get_recipe",
-    description="Get detailed information about a specific recipe by ID. IMPORTANT: For 'includes' parameter, pass as array like ['tags'] or leave empty."
+    # CHANGED: clarify formats and behavior
+    description=(
+        "Get detailed information about a specific recipe by ID. "
+        "For 'includes', you may pass an array (['tags']) or a string ('tags' or \"['tags']\"). "
+        "Leave empty to include nothing."
+    )
 )
-async def get_recipe(recipe_id: str, includes: Optional[List[str]] = None) -> Dict[str, Any]:
+async def get_recipe(
+    recipe_id: str,
+    includes: Optional[Union[str, List[str]]] = None  # CHANGED: accept string OR list for MCP compatibility
+) -> Dict[str, Any]:
     """
     Get detailed information about a specific recipe.
 
     Args:
         recipe_id: The ID of the recipe to retrieve
-        includes: Optional list of additional fields to include (e.g., ['tags'])
+        includes: Optional fields to include (e.g., ['tags'])
 
     Returns:
         Dictionary containing recipe details
     """
     try:
-        validated_includes = validate_list_param(includes, "includes")
+        # CHANGED: robust list parsing and validation; allows None, list, JSON-ish string, CSV string
+        # Only 'tags' is supported by Workato for recipe includes today; extend if needed.
+        validated_includes = parse_str_list(includes, "includes", allowed=["tags"], unique=True)
 
         workato_service = get_workato_service()
         result = workato_service.get_recipe(recipe_id, includes=validated_includes)
 
-        # CHANGED: log to stderr, do not print to stdout
         logger.info("Retrieved recipe %s (name=%s)", recipe_id, result.get("name"))
 
         # Optional: strip large fields to keep response small
         recipe = dict(result)
         if "code" in recipe:
-            # prefer excluding or truncating to avoid huge payloads in MCP chat
             recipe.pop("code", None)
 
         return {
@@ -201,7 +297,6 @@ async def get_recipe(recipe_id: str, includes: Optional[List[str]] = None) -> Di
             "recipe": recipe
         }
     except Exception as e:
-        # CHANGED: log exception and return JSON error (no stdout prints)
         logger.exception("Failed to get recipe %s", recipe_id)
         return {
             "status": "error",
@@ -654,49 +749,44 @@ async def get_activity_logs(
 
 @app.tool(
     name="list_tags",
-    description="List tags with filtering, sorting, and pagination options. IMPORTANT: For list parameters like 'handles_in', 'sort_by', 'sort_direction', 'includes', pass as arrays like ['tags'] or leave empty."
+    # CHANGED: clarify accepted formats for list params
+    description=(
+        "List tags with filtering, sorting, and pagination options. "
+        "List params (handles_in, sort_by, sort_direction, includes) may be arrays "
+        "like ['name'] or strings like \"['name']\" or 'name,name2'."
+    )
 )
 async def list_tags(
-    page: Union[str, int] = "1",        # CHANGED: accept str or int with defaults
-    per_page: Union[str, int] = "100",  # CHANGED: accept str or int with defaults
+    page: Union[str, int] = "1",
+    per_page: Union[str, int] = "100",
     title_or_description_contains: Optional[str] = None,
-    handles_in: Optional[List[str]] = None,
-    author_id_equals: Optional[Union[str, int]] = None,       # CHANGED: accept str or int
-    recipe_id_equals: Optional[Union[str, int]] = None,       # CHANGED: accept str or int
-    connection_id_equals: Optional[Union[str, int]] = None,   # CHANGED: accept str or int
-    only_assigned: Optional[Union[str, bool]] = None,         # CHANGED: accept str or bool
-    sort_by: Optional[List[str]] = None,
-    sort_direction: Optional[List[str]] = None,
-    includes: Optional[List[str]] = None
+    # CHANGED: accept string OR list so MCP schema allows both
+    handles_in: Optional[Union[str, List[str]]] = None,          # CHANGED
+    author_id_equals: Optional[Union[str, int]] = None,
+    recipe_id_equals: Optional[Union[str, int]] = None,
+    connection_id_equals: Optional[Union[str, int]] = None,
+    only_assigned: Optional[Union[str, bool]] = None,
+    # CHANGED: accept string OR list for sort fields and directions
+    sort_by: Optional[Union[str, List[str]]] = None,             # CHANGED
+    sort_direction: Optional[Union[str, List[str]]] = None,      # CHANGED
+    includes: Optional[Union[str, List[str]]] = None             # CHANGED
 ) -> Dict[str, Any]:
     """
     List tags with filtering, sorting, and pagination options.
-    IMPORTANT: Cursor sends primitives as strings, but may also pass numbers. Provide numeric params as numeric strings (e.g., '1') or numbers.
-    Args:
-    page: Page number to retrieve (defaults to 1)
-    per_page: Number of tags per page (defaults to 100)
-    title_or_description_contains: Filter by title/description content
-    handles_in: Filter by specific tag handles
-    author_id_equals: Filter by author user ID
-    recipe_id_equals: Filter by associated recipe ID
-    connection_id_equals: Filter by associated connection ID
-    only_assigned: If True, return only assigned tags
-    sort_by: List of fields to sort by
-    sort_direction: List of sort directions ("asc" or "desc")
-    includes: List of additional fields to include
-    
-    Returns:
-    Dictionary containing tag list and metadata
     """
     try:
-        # CHANGED: parse numeric/bool parameters with shared helpers
+        # Normalize empty string filters to None
+        if isinstance(title_or_description_contains, str) and title_or_description_contains.strip() == "":
+            title_or_description_contains = None
+
+        # Parse numeric/bool parameters
         try:
-            validated_page = parse_optional_int(page, "page", min_value=1)                 # CHANGED
-            validated_per_page = parse_optional_int(per_page, "per_page", min_value=1, max_value=100)  # CHANGED
-            validated_author_id = parse_optional_int(author_id_equals, "author_id_equals", min_value=1)  # CHANGED
-            validated_recipe_id = parse_optional_int(recipe_id_equals, "recipe_id_equals", min_value=1)  # CHANGED
-            validated_connection_id = parse_optional_int(connection_id_equals, "connection_id_equals", min_value=1)  # CHANGED
-            validated_only_assigned = parse_optional_bool(only_assigned, "only_assigned")  # CHANGED
+            validated_page = parse_optional_int(page, "page", min_value=1)
+            validated_per_page = parse_optional_int(per_page, "per_page", min_value=1, max_value=100)
+            validated_author_id = parse_optional_int(author_id_equals, "author_id_equals", min_value=1)
+            validated_recipe_id = parse_optional_int(recipe_id_equals, "recipe_id_equals", min_value=1)
+            validated_connection_id = parse_optional_int(connection_id_equals, "connection_id_equals", min_value=1)
+            validated_only_assigned = parse_optional_bool(only_assigned, "only_assigned")
         except ValueError as e:
             logger.error("Invalid parameters: %s", e)
             return {
@@ -705,12 +795,34 @@ async def list_tags(
                 "error": str(e)
             }
 
-        # Validate and convert list parameters (unchanged)
-        validated_handles_in = validate_list_param(handles_in, "handles_in")
-        validated_sort_by = validate_list_param(sort_by, "sort_by")
-        validated_sort_direction = validate_list_param(sort_direction, "sort_direction")
-        validated_includes = validate_list_param(includes, "includes")
-        
+        # CHANGED: robust parsing for list params using parse_str_list
+        try:
+            # handles_in: no strict allowed list; dedupe to keep query small
+            validated_handles_in = parse_str_list(handles_in, "handles_in", unique=True)
+
+            # sort_by: leave allowed=None unless you have a documented set of fields
+            validated_sort_by = parse_str_list(sort_by, "sort_by", unique=True, lower=True)
+
+            # sort_direction: enforce allowed values asc|desc, lower-cased, unique
+            validated_sort_direction = parse_str_list(
+                sort_direction,
+                "sort_direction",
+                allowed=["asc", "desc"],
+                unique=True,
+                lower=True,
+                max_items=2  # at most 2 directions if multi-field sort is supported
+            )
+
+            # includes: allow flexible inputs; if you know the allowed set, add it here
+            validated_includes = parse_str_list(includes, "includes", unique=True)
+        except ValueError as e:
+            logger.error("Invalid list parameter: %s", e)
+            return {
+                "status": "error",
+                "message": f"Invalid list parameter: {e}",
+                "error": str(e)
+            }
+
         workato_service = get_workato_service()
         result = workato_service.list_tags(
             page=validated_page,
@@ -727,7 +839,14 @@ async def list_tags(
         )
         
         logger.info("Retrieved tags list")
-        logger.info("Tag count: %s", len(result.get('data', [])) if isinstance(result, dict) else len(result))
+        # Handle both list and dict response shapes
+        tag_count = (
+            len(result.get('data', []))
+            if isinstance(result, dict) else
+            len(result) if isinstance(result, list) else
+            0
+        )
+        logger.info("Tag count: %s", tag_count)
         
         return {
             "status": "success",
@@ -740,7 +859,7 @@ async def list_tags(
             "message": f"Failed to list tags: {str(e)}",
             "error": str(e)
         }
-
+        
 @app.tool(
     name="list_environment_properties",
     description="List environment properties that match a specific prefix."
@@ -1113,6 +1232,34 @@ def truncate_large_fields(recipe: Dict[str, Any], complexity: str = "simple") ->
     
     return truncated
 
+def summarize(items: List[Dict[str, Any]], limit: int = 20, complexity: str = "simple") -> str:
+    """Create a text summary of recipe items for display in chat"""
+    if not items:
+        return "No recipes found."
+    
+    lines = []
+    total = len(items)
+    lines.append(f"Recipe Summary ({total} recipes)")
+    lines.append("")
+    
+    for i, r in enumerate(items[:limit], 1):
+        rid = r.get("id", "N/A")
+        name = r.get("name", "N/A")
+        running_flag = "[RUNNING]" if r.get("running") else "[STOPPED]"
+        folder = r.get("folder_id", "N/A")
+        status = r.get("status", "N/A")
+        created_at = r.get("created_at", "N/A")
+        
+        lines.append(f"{i:2d}. {running_flag} {rid}: {name}")
+        lines.append(f"     Folder: {folder} | Status: {status} | Created: {created_at}")
+    
+    if total > limit:
+        lines.append(f"\n... and {total - limit} more recipes")
+    
+    lines.append(f"\nTip: Use 'get_recipe' with recipe ID for detailed information")
+    
+    return "\n".join(lines)
+
 @app.tool(
     name="list_recipes",
     description=(
@@ -1123,49 +1270,28 @@ def truncate_large_fields(recipe: Dict[str, Any], complexity: str = "simple") ->
     )
 )
 async def list_recipes(
-    # Use strings with safe defaults for Cursor
-    page: str = "1",               # CHANGED: default small, string for Cursor
-    per_page: str = "10",          # FIXED: reduced from 25 to prevent data overload
+    page: str = "1",
+    per_page: str = "10",
     adapter_names_all: Optional[List[str]] = None,
     adapter_names_any: Optional[List[str]] = None,
     folder_id: Optional[str] = None,
     order: Optional[str] = None,
-    running: Optional[bool] = None,   # if Cursor sends string, switch to `running: str = ""` and parse via parse_optional_bool
+    running: Optional[bool] = None,
     since_id: str = "",
     stopped_after: Optional[str] = None,
     stop_cause: Optional[str] = None,
     updated_after: Optional[str] = None,
     includes: Optional[List[str]] = None,
-    exclude_code: str = "true",    # CHANGED: default to exclude code to keep payload small
-    as_text: str = "true",         # CHANGED: return a text summary by default to ensure Cursor renders it in chat
-    max_data_size: str = "2MB",    # NEW: maximum response size limit
-    complexity: str = "simple"      # NEW: simple, standard, or detailed data level
+    exclude_code: str = "true",
+    as_text: str = "true",
+    max_data_size: str = "2MB",
+    complexity: str = "simple"
 ) -> Any:
-    """
-    Returns either:
-      - a short human-readable text summary (default), or
-      - the full JSON payload if as_text is false.
-    This prevents Cursor from looping on very large JSON outputs.
-    """
-    
-    def summarize(items: List[Dict[str, Any]], limit: int = 20, complexity: str = "simple") -> str:
-        lines = []
-        total = len(items)
-        shown = min(total, limit)
-        lines.append(f"Found {total} recipes (complexity: {complexity}). Showing up to {shown}:")
-        for r in items[:shown]:
-            rid = r.get("id")
-            name = r.get("name")
-            running_flag = r.get("running")
-            folder = r.get("folder_id")
-            status = r.get("status", "N/A")
-            lines.append(f"- {rid}: {name} (running={running_flag}, folder={folder}, status={status})")
-        if total > shown:
-            lines.append(f"... and {total - shown} more. Use as_text=false to get full JSON.")
-        lines.append(f"\nData complexity: {complexity} (simple=minimal, standard=moderate, detailed=full)")
-        return "\n".join(lines)
-
     try:
+        # ADDED: Normalize empty strings so numeric parsers don't choke
+        if isinstance(since_id, str) and since_id.strip() == "":  # ADDED
+            since_id = None  # ADDED
+
         # Validate list parameters
         validated_adapter_names_all = validate_list_param(adapter_names_all, "adapter_names_all")
         validated_adapter_names_any = validate_list_param(adapter_names_any, "adapter_names_any")
@@ -1175,7 +1301,7 @@ async def list_recipes(
         try:
             validated_page = parse_optional_int(page, "page", min_value=1)
             validated_per_page = parse_optional_int(per_page, "per_page", min_value=1, max_value=100)
-            validated_since_id = parse_optional_int(since_id, "since_id", min_value=1)
+            validated_since_id = parse_optional_int(since_id, "since_id", min_value=1)  # uses None when empty
         except ValueError as e:
             logger.error("Invalid parameters: %s", e)
             return {
@@ -1185,31 +1311,14 @@ async def list_recipes(
             }
 
         # Parse flags
-        try:
-            validated_exclude_code = parse_optional_bool(exclude_code, "exclude_code")
-            if validated_exclude_code is None:
-                validated_exclude_code = True  # default to True
-            validated_as_text = parse_optional_bool(as_text, "as_text")
-            if validated_as_text is None:
-                validated_as_text = True
-            # If running comes as string in your environment, change param to `running: str = ""` and parse here:
-            # validated_running = parse_optional_bool(running, "running")
-        except ValueError as e:
-            logger.error("Invalid parameters: %s", e)
-            return {
-                "status": "error",
-                "message": f"Invalid parameters: {e}",
-                "error": str(e)
-            }
-        
-        # NEW: Parse size and complexity parameters
-        try:
-            max_size_bytes = parse_size_limit(max_data_size)
-            if complexity not in ["simple", "standard", "detailed"]:
-                complexity = "simple"  # Default to simple if invalid
-        except Exception as e:
-            logger.error("Invalid size or complexity parameters: %s", e)
-            max_size_bytes = 2 * 1024 * 1024  # Default 2MB
+        validated_exclude_code = parse_optional_bool(exclude_code, "exclude_code") or True
+        validated_as_text = parse_optional_bool(as_text, "as_text") or True
+        # If running arrives as string in your client, consider switching signature to `running: str = ""` and:
+        # validated_running = parse_optional_bool(running, "running")
+
+        # Parse size + complexity (unchanged)
+        max_size_bytes = parse_size_limit(max_data_size)
+        if complexity not in ["simple", "standard", "detailed"]:
             complexity = "simple"
 
         workato_service = get_workato_service()
@@ -1220,7 +1329,7 @@ async def list_recipes(
             adapter_names_any=validated_adapter_names_any,
             folder_id=folder_id,
             order=order,
-            running=running,  # or `validated_running` if you parse it as a string
+            running=running,  # or validated_running if you change type
             since_id=validated_since_id,
             stopped_after=stopped_after,
             stop_cause=stop_cause,
@@ -1295,68 +1404,68 @@ async def list_recipes(
         }
 
 # NEW: Lightweight summary endpoint for better performance
-@app.tool(
-    name="list_recipes_summary",
-    description="Get lightweight recipe summary only - fast and prevents data overload. Returns minimal data for quick overview."
-)
-async def list_recipes_summary(
-    page: str = "1",
-    per_page: str = "20",  # Larger page size for summary since data is minimal
-    folder_id: Optional[str] = None,
-    running: Optional[bool] = None
-) -> str:
-    """
-    Get lightweight recipe summary - optimized for performance and prevents data overload.
-    Returns only essential fields: id, name, running status, folder, and status.
-    """
-    try:
-        # Parse parameters
-        try:
-            validated_page = parse_optional_int(page, "page", min_value=1)
-            validated_per_page = parse_optional_int(per_page, "per_page", min_value=1, max_value=50)
-        except ValueError as e:
-            return f"Invalid parameters: {e}"
+# @app.tool(
+#     name="list_recipes_summary",
+#     description="Get lightweight recipe summary only - fast and prevents data overload. Returns minimal data for quick overview."
+# )
+# async def list_recipes_summary(
+#     page: str = "1",
+#     per_page: str = "20",  # Larger page size for summary since data is minimal
+#     folder_id: Optional[str] = None,
+#     running: Optional[bool] = None
+# ) -> str:
+#     """
+#     Get lightweight recipe summary - optimized for performance and prevents data overload.
+#     Returns only essential fields: id, name, running status, folder, and status.
+#     """
+#     try:
+#         # Parse parameters
+#         try:
+#             validated_page = parse_optional_int(page, "page", min_value=1)
+#             validated_per_page = parse_optional_int(per_page, "per_page", min_value=1, max_value=50)
+#         except ValueError as e:
+#             return f"Invalid parameters: {e}"
 
-        workato_service = get_workato_service()
-        result = workato_service.list_recipes(
-            page=validated_page,
-            per_page=validated_per_page,
-            folder_id=folder_id,
-            running=running,
-            exclude_code=True,  # Always exclude code for summary
-            includes=None  # No additional includes for summary
-        )
+#         workato_service = get_workato_service()
+#         result = workato_service.list_recipes(
+#             page=validated_page,
+#             per_page=validated_per_page,
+#             folder_id=folder_id,
+#             running=running,
+#             exclude_code=True,  # Always exclude code for summary
+#             includes=None  # No additional includes for summary
+#         )
 
-        items = result.get("items") if isinstance(result, dict) else result
-        if not isinstance(items, list):
-            items = []
+#         items = result.get("items") if isinstance(result, dict) else result
+#         if not isinstance(items, list):
+#             items = []
 
-        # Create lightweight summary
-        lines = []
-        total = len(items)
-        lines.append(f"📋 Recipe Summary (Page {validated_page}, {validated_per_page} per page)")
-        lines.append(f"Found {total} recipes")
-        lines.append("")
+#         # Create lightweight summary
+#         lines = []
+#         total = len(items)
+#         lines.append(f"📋 Recipe Summary (Page {validated_page}, {validated_per_page} per page)")
+#         lines.append(f"Found {total} recipes")
+#         lines.append("")
         
-        for i, r in enumerate(items[:20], 1):  # Show up to 20
-            rid = r.get("id")
-            name = r.get("name", "N/A")
-            running_flag = "🟢" if r.get("running") else "🔴"
-            folder = r.get("folder_id", "N/A")
-            status = r.get("status", "N/A")
-            lines.append(f"{i:2d}. {running_flag} {rid}: {name}")
-            lines.append(f"     📁 Folder: {folder} | 📊 Status: {status}")
+#         for i, r in enumerate(items[:20], 1):  # Show up to 20
+#             rid = r.get("id")
+#             name = r.get("name", "N/A")
+#             running_flag = "🟢" if r.get("running") else "🔴"
+#             folder = r.get("folder_id", "N/A")
+#             status = r.get("status", "N/A")
+#             lines.append(f"{i:2d}. {running_flag} {rid}: {name}")
+#             lines.append(f"     📁 Folder: {folder} | 📊 Status: {status}")
         
-        if total > 20:
-            lines.append(f"\n... and {total - 20} more recipes")
+#         if total > 20:
+#             lines.append(f"\n... and {total - 20} more recipes")
         
-        lines.append(f"\n💡 Use 'list_recipes' for detailed information or 'get_recipe' for specific recipe details")
+#         lines.append(f"\n💡 Use 'list_recipes' for detailed information or 'get_recipe' for specific recipe details")
         
-        return "\n".join(lines)
+#         return "\n".join(lines)
 
-    except Exception as e:
-        logger.exception("Failed to get recipe summary")
-        return f"Failed to get recipe summary: {str(e)}"
+#     except Exception as e:
+#         logger.exception("Failed to get recipe summary")
+#         return f"Failed to get recipe summary: {str(e)}"
 
 # NEW: Progressive loading endpoint for large datasets
 @app.tool(
@@ -1481,19 +1590,31 @@ async def get_recipe_version(recipe_id: str, version_id: str) -> Dict[str, Any]:
 
 @app.tool(
     name="list_connections",
-    description="List all connections from Workato workspace with optional filtering. IMPORTANT: For 'includes' parameter, pass as array like ['tags'] or leave empty."
+    # CHANGED: make it explicit what formats are accepted
+    description=(
+        "List all connections from Workato workspace with optional filtering. "
+        "For 'includes', you may pass an array (['tags'] or []), a JSON string like '[\"tags\"]', "
+        "a Python-literal string like \"['tags']\", or a comma-separated string 'tags'."
+    )
 )
 async def list_connections(
     folder_id: Optional[str] = None,                 # keep as str to satisfy Cursor
     parent_id: Optional[str] = None,                 # keep as str to satisfy Cursor
     external_id: Optional[str] = None,
-    include_runtime_connections: Optional[str] = None,  # CHANGED: accept string; parse to bool
-    includes: Optional[List[str]] = None
+    include_runtime_connections: Optional[str] = None,  # keep as str; parse to bool
+    # CHANGED: allow string OR array so MCP schema accepts what the client sends
+    includes: Optional[Union[str, List[str]]] = None
 ) -> Dict[str, Any]:
     """
     List all connections from the Workato workspace with optional filtering.
     """
     try:
+        # Debug: log the raw includes type received from MCP
+        try:
+            logger.debug("list_connections: raw includes type: %s", type(includes).__name__)
+        except Exception:
+            pass
+
         # Normalize empty strings to None so parsers don't error on ""
         if isinstance(folder_id, str) and folder_id.strip() == "":
             folder_id = None
@@ -1501,12 +1622,23 @@ async def list_connections(
             parent_id = None
         if isinstance(include_runtime_connections, str) and include_runtime_connections.strip() == "":
             include_runtime_connections = None
+        if isinstance(includes, str) and includes.strip() == "":
+            includes = None
 
         # Parse inputs to the types WorkatoService expects
         try:
-            validated_folder_id = parse_optional_int(folder_id, "folder_id", min_value=1)  # CHANGED
-            validated_parent_id = parse_optional_int(parent_id, "parent_id", min_value=1)  # CHANGED
-            validated_include_runtime = parse_optional_bool(include_runtime_connections, "include_runtime_connections")  # CHANGED
+            validated_folder_id = parse_optional_int(folder_id, "folder_id", min_value=1)
+            validated_parent_id = parse_optional_int(parent_id, "parent_id", min_value=1)
+            validated_include_runtime = parse_optional_bool(include_runtime_connections, "include_runtime_connections")
+
+            # CHANGED: robustly parse includes from string or list and enforce allowed values
+            validated_includes = parse_str_list(
+                includes,
+                "includes",
+                allowed=["tags"],  # extend this list if Workato adds more include fields
+                unique=True
+            )
+
         except ValueError as e:
             logger.error("Invalid parameters: %s", e)
             return {
@@ -1515,23 +1647,22 @@ async def list_connections(
                 "error": str(e),
             }
 
-        # Validate and convert list parameters
-        validated_includes = validate_list_param(includes, "includes")
-
         workato_service = get_workato_service()
         result = workato_service.list_connections(
-            folder_id=validated_folder_id,                      # CHANGED: pass parsed int or None
-            parent_id=validated_parent_id,                      # CHANGED: pass parsed int or None
+            folder_id=validated_folder_id,
+            parent_id=validated_parent_id,
             external_id=external_id,
-            include_runtime_connections=validated_include_runtime,  # CHANGED: pass parsed bool or None
-            includes=validated_includes
+            include_runtime_connections=validated_include_runtime,
+            includes=validated_includes  # List[str] or None
         )
         
         logger.info("Retrieved connections list")
         logger.info("Connection count: %s", len(result) if isinstance(result, list) else 'N/A')
         if validated_folder_id:
             logger.info("Filtered by folder: %s", validated_folder_id)
-        
+        if validated_includes:
+            logger.info("Includes: %s", validated_includes)
+
         return {
             "status": "success",
             "connections": result

@@ -1,5 +1,5 @@
-from typing import Optional, Union
 from __future__ import annotations
+
 import json
 from typing import Any, Iterable, List, Optional, Set, Union
 

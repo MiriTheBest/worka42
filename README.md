@@ -10,7 +10,7 @@ Model Context Protocol (MCP) is a standard that allows AI assistants to connect 
 
 Before running this service, you'll need:
 
-- **Python 3.8+** installed on your system
+- **Python 3.9+** installed on your system
 - **Git** for cloning the repository
 - **Workato API access** (API token and base URL)
 - **AI assistant that supports MCP** (like Claude Desktop, Cursor, or others)
@@ -45,12 +45,6 @@ Then install the project dependencies:
 uv sync
 ```
 
-Alternatively, you can use pip:
-
-```bash
-pip install -r requirements.txt
-```
-
 ### 3. Configure MCP
 
 Create a `mcp.json` file in your project root with your Workato API credentials:
@@ -59,8 +53,8 @@ Create a `mcp.json` file in your project root with your Workato API credentials:
 {
   "mcpServers": {
     "workato": {
-      "command": "python",
-      "args": ["app/services/mcp_service.py"],
+      "command": "uv",
+      "args": ["run", "python", "app/services/mcp_service.py"],
       "env": {
         "WORKATO_API_BASE_URL": "https://www.workato.com/api/",
         "WORKATO_API_TOKEN": "your_workato_api_token_here"
@@ -79,7 +73,7 @@ Create a `mcp.json` file in your project root with your Workato API credentials:
 The service is designed to run as an MCP server that AI assistants can connect to:
 
 ```bash
-python app/services/mcp_service.py
+uv run python app/services/mcp_service.py
 ```
 
 ### Option 2: Run as FastAPI Server
@@ -88,7 +82,7 @@ You can also run it as a standalone FastAPI server for testing:
 
 ```bash
 cd app
-uvicorn services.mcp_service:app --reload --host 0.0.0.0 --port 8000
+uv run uvicorn services.mcp_service:app --reload --host 0.0.0.0 --port 8000
 ```
 
 ## Connecting AI Assistants
@@ -145,15 +139,15 @@ export LOG_LEVEL="INFO"
 ### Common Issues
 
 1. **"MCP package not available" error**
-   - Make sure you've installed all dependencies: `uv sync` or `pip install -r requirements.txt`
+   - Make sure you've installed all dependencies: `uv sync`
 
 2. **"Permission denied" when running**
    - Ensure you have execute permissions on the Python files
-   - Try running with `python -m app.services.mcp_service`
+   - Try running with `uv run python -m app.services.mcp_service`
 
 3. **AI assistant can't connect**
    - Verify your `mcp.json` file is properly formatted
-   - Check that the Python path in `mcp.json` is correct
+   - Check that the uv command and Python path in `mcp.json` is correct
    - Ensure the MCP service is running
 
 4. **Workato API errors**
@@ -179,11 +173,13 @@ worka42/
 │   ├── services/
 │   │   ├── mcp_service.py      # Main MCP server
 │   │   └── workato_service.py  # Workato API client
-│   └── utils/
-│       ├── logging.py          # Logging configuration
-│       └── params.py           # Parameter parsing utilities
+│   ├── utils/
+│   │   ├── logging.py          # Logging configuration
+│   │   └── params.py           # Parameter parsing utilities
+│   ├── pyproject.toml          # Python project configuration
+│   └── uv.lock                 # uv dependency lock file
 ├── mcp.json                    # MCP configuration (not in git)
-├── requirements.txt            # Python dependencies
+├── .gitignore                  # Git ignore rules
 └── README.md                   # This file
 ```
 

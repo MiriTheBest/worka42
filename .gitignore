@@ -218,3 +218,7 @@ $RECYCLE.BIN/
 
 # MCP configuration
 mcp.json
+
+# uv
+.venv/
+uv.lock
