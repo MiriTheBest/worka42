@@ -859,7 +859,7 @@ async def list_tags(
             "message": f"Failed to list tags: {str(e)}",
             "error": str(e)
         }
-        
+
 @app.tool(
     name="list_environment_properties",
     description="List environment properties that match a specific prefix."
@@ -1262,18 +1262,19 @@ def summarize(items: List[Dict[str, Any]], limit: int = 20, complexity: str = "s
 
 @app.tool(
     name="list_recipes",
+    # CHANGED: clarify accepted formats for list params
     description=(
         "List recipes from Workato with optional filtering and pagination. "
         "IMPORTANT: Cursor sends primitives as strings. Provide numeric params as numeric strings (e.g., '1'). "
-        "For list params (includes, adapter_names_*), pass arrays like ['tags']. "
-        "WARNING: Large datasets are automatically truncated to prevent failures."
+        "For list params (includes, adapter_names_*), you may pass arrays (['tags']) or strings "
+        "like \"['tags']\" or 'tags,a,b'. WARNING: Large datasets are automatically truncated to prevent failures."
     )
 )
 async def list_recipes(
     page: str = "1",
     per_page: str = "10",
-    adapter_names_all: Optional[List[str]] = None,
-    adapter_names_any: Optional[List[str]] = None,
+    adapter_names_all: Optional[Union[str, List[str]]] = None,  # CHANGED: allow str or list
+    adapter_names_any: Optional[Union[str, List[str]]] = None,
     folder_id: Optional[str] = None,
     order: Optional[str] = None,
     running: Optional[bool] = None,
@@ -1281,27 +1282,34 @@ async def list_recipes(
     stopped_after: Optional[str] = None,
     stop_cause: Optional[str] = None,
     updated_after: Optional[str] = None,
-    includes: Optional[List[str]] = None,
+    # CHANGED: accept string OR list so MCP schema allows both
+    includes: Optional[Union[str, List[str]]] = None,  # CHANGED
     exclude_code: str = "true",
     as_text: str = "true",
     max_data_size: str = "2MB",
     complexity: str = "simple"
 ) -> Any:
     try:
-        # ADDED: Normalize empty strings so numeric parsers don't choke
-        if isinstance(since_id, str) and since_id.strip() == "":  # ADDED
-            since_id = None  # ADDED
+        # Normalize empty strings so numeric parsers don't choke
+        if isinstance(since_id, str) and since_id.strip() == "":
+            since_id = None
 
         # Validate list parameters
-        validated_adapter_names_all = validate_list_param(adapter_names_all, "adapter_names_all")
-        validated_adapter_names_any = validate_list_param(adapter_names_any, "adapter_names_any")
-        validated_includes = validate_list_param(includes, "includes")
+        validated_adapter_names_all = parse_str_list(adapter_names_all, "adapter_names_all", unique=True)
+        validated_adapter_names_any = parse_str_list(adapter_names_any, "adapter_names_any", unique=True)
+        # CHANGED: robust parse + validation for includes
+        validated_includes = parse_str_list(  # CHANGED
+            includes,
+            "includes",
+            allowed=["tags"],   # extend if Workato adds other includeable fields
+            unique=True
+        )
 
         # Parse numerics
         try:
             validated_page = parse_optional_int(page, "page", min_value=1)
             validated_per_page = parse_optional_int(per_page, "per_page", min_value=1, max_value=100)
-            validated_since_id = parse_optional_int(since_id, "since_id", min_value=1)  # uses None when empty
+            validated_since_id = parse_optional_int(since_id, "since_id", min_value=1)
         except ValueError as e:
             logger.error("Invalid parameters: %s", e)
             return {
@@ -1313,8 +1321,8 @@ async def list_recipes(
         # Parse flags
         validated_exclude_code = parse_optional_bool(exclude_code, "exclude_code") or True
         validated_as_text = parse_optional_bool(as_text, "as_text") or True
-        # If running arrives as string in your client, consider switching signature to `running: str = ""` and:
-        # validated_running = parse_optional_bool(running, "running")
+        # If running arrives as string in your client, consider switching signature to `running: str = ""`
+        # and parsing here with parse_optional_bool.
 
         # Parse size + complexity (unchanged)
         max_size_bytes = parse_size_limit(max_data_size)
@@ -1329,53 +1337,49 @@ async def list_recipes(
             adapter_names_any=validated_adapter_names_any,
             folder_id=folder_id,
             order=order,
-            running=running,  # or validated_running if you change type
+            running=running,  # or a parsed bool if you change type
             since_id=validated_since_id,
             stopped_after=stopped_after,
             stop_cause=stop_cause,
             updated_after=updated_after,
-            includes=validated_includes,
+            includes=validated_includes,  # CHANGED: always a clean List[str] or None
             exclude_code=validated_exclude_code,
         )
 
-        # Compute a short summary and return text by default
+        # ... rest of your function unchanged ...
         items = result.get("items") if isinstance(result, dict) else result
         if not isinstance(items, list):
             logger.warning("Unexpected result shape from workato_service.list_recipes: %s", type(result))
             items = []
 
-        # NEW: Process and truncate data based on complexity and size limits
         processed_items = []
         total_original_size = 0
         total_processed_size = 0
         
         for item in items:
-            # Truncate large fields based on complexity level
             processed_item = truncate_large_fields(item, complexity)
             processed_items.append(processed_item)
-            
-            # Track size changes
             original_size = estimate_data_size(item)
             processed_size = estimate_data_size(processed_item)
             total_original_size += original_size
             total_processed_size += processed_size
         
-        # NEW: Size validation and logging
-        logger.info("Data processing: original=%s bytes, processed=%s bytes, complexity=%s", 
-                   total_original_size, total_processed_size, complexity)
+        logger.info(
+            "Data processing: original=%s bytes, processed=%s bytes, complexity=%s",
+            total_original_size, total_processed_size, complexity
+        )
         
         if total_processed_size > max_size_bytes:
-            logger.warning("Processed data size %s exceeds limit %s, truncating further", 
-                         total_processed_size, max_size_bytes)
-            # Further truncate if still too large
+            logger.warning(
+                "Processed data size %s exceeds limit %s, truncating further", 
+                total_processed_size, max_size_bytes
+            )
             processed_items = [truncate_large_fields(item, "simple") for item in processed_items[:5]]
             logger.info("Further truncated to %s items with simple complexity", len(processed_items))
 
         if validated_as_text:
-            # Return a small string so Cursor shows it in chat
             return summarize(processed_items, limit=20, complexity=complexity)
         else:
-            # Return JSON with processed data and metadata
             return {
                 "status": "success",
                 "recipes": {
@@ -1396,7 +1400,6 @@ async def list_recipes(
             }
     except Exception as e:
         logger.exception("Failed to list recipes")
-        # Return a consistent error format
         return {
             "status": "error",
             "message": f"Failed to list recipes: {str(e)}",
