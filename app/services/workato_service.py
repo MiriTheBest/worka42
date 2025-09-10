@@ -10,6 +10,13 @@ import requests
 from typing import Dict, List, Optional, Any
 from urllib.parse import urljoin
 
+# Import logger with fallback
+try:
+    from app.utils.logging import logger
+except ImportError:
+    import logging
+    logger = logging.getLogger(__name__)
+
 
 class WorkatoService:
     """
@@ -57,20 +64,172 @@ class WorkatoService:
             requests.RequestException: If the request fails
         """
         url = urljoin(self.base_url, endpoint)
+        logger.debug("Making request to %s", url)
 
-        # --- DEBUG CODE START ---
-        print("\n--- Sending New Request ---")
-        print(f"URL: {url}")
-        #print(f"Headers: {self.session.headers}")
-        print("-------------------------\n")
-        # --- DEBUG CODE END ---
-        
         try:
             response = self.session.get(url, params=params, json=json_payload)
             response.raise_for_status()
             return response.json()
         except requests.RequestException as e:
             raise requests.RequestException(f"Workato API request failed: {e}")
+    
+    def _generate_cache_key(self, endpoint: str, params: Optional[Dict[str, Any]] = None, json_payload: Optional[Dict[str, Any]] = None) -> str:
+        """
+        Generate a unique cache key for a request.
+        
+        Args:
+            endpoint: API endpoint path
+            params: Query parameters
+            json_payload: JSON payload (if any)
+            
+        Returns:
+            Unique cache key string
+        """
+        # Create a deterministic string representation of the request
+        key_data = {
+            'endpoint': endpoint,
+            'params': params or {},
+            'json_payload': json_payload or {}
+        }
+        
+        # Convert to JSON string and hash it for a shorter key
+        key_string = json.dumps(key_data, sort_keys=True, separators=(',', ':'))
+        return hashlib.md5(key_string.encode('utf-8')).hexdigest()
+    
+    def _get_cache_ttl(self, endpoint: str) -> int:
+        """
+        Get the appropriate TTL for an endpoint.
+        
+        Args:
+            endpoint: API endpoint path
+            
+        Returns:
+            TTL in seconds
+        """
+        # Determine endpoint type from the path
+        if 'recipes' in endpoint:
+            if '/recipes/' in endpoint and endpoint.count('/') >= 2:
+                return self.cache_ttl['recipe_details']  # Individual recipe details
+            return self.cache_ttl['recipes']  # Recipe lists
+        elif 'connections' in endpoint:
+            return self.cache_ttl['connections']
+        elif 'lookup_tables' in endpoint:
+            return self.cache_ttl['lookup_tables']
+        elif 'tags' in endpoint:
+            return self.cache_ttl['tags']
+        elif 'members' in endpoint:
+            return self.cache_ttl['members']
+        elif 'folders' in endpoint:
+            return self.cache_ttl['folders']
+        elif 'projects' in endpoint:
+            return self.cache_ttl['projects']
+        elif 'activity_logs' in endpoint:
+            return self.cache_ttl['activity_logs']
+        else:
+            return self.cache_ttl['default']
+    
+    def _get_from_cache(self, cache_key: str) -> Optional[Dict[str, Any]]:
+        """
+        Retrieve data from cache if it exists and is not expired.
+        
+        Args:
+            cache_key: The cache key to look up
+            
+        Returns:
+            Cached data if found and valid, None otherwise
+        """
+        if cache_key not in self._cache:
+            return None
+        
+        data, timestamp, ttl = self._cache[cache_key]
+        
+        # Check if cache entry has expired
+        if time.time() - timestamp > ttl:
+            del self._cache[cache_key]
+            logger.debug("Cache entry expired for key: %s", cache_key)
+            return None
+        
+        # Move to end (LRU - Least Recently Used)
+        self._cache.move_to_end(cache_key)
+        logger.debug("Cache hit for key: %s", cache_key)
+        return data
+    
+    def _put_in_cache(self, cache_key: str, data: Dict[str, Any], ttl: int) -> None:
+        """
+        Store data in cache with TTL.
+        
+        Args:
+            cache_key: The cache key
+            data: Data to cache
+            ttl: Time to live in seconds
+        """
+        # Remove oldest entries if cache is full
+        while len(self._cache) >= self.cache_size:
+            self._cache.popitem(last=False)  # Remove oldest (first) item
+        
+        # Store with timestamp and TTL
+        self._cache[cache_key] = (data, time.time(), ttl)
+        logger.debug("Cached data for key: %s (TTL: %ds)", cache_key, ttl)
+    
+    def _make_cached_request(self, endpoint: str, params: Optional[Dict[str, Any]] = None, json_payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        Make a cached request to the Workato API.
+        
+        Args:
+            endpoint: API endpoint path
+            params: Query parameters
+            json_payload: JSON payload (if any)
+            
+        Returns:
+            API response as dictionary (from cache or fresh request)
+        """
+        # Generate cache key
+        cache_key = self._generate_cache_key(endpoint, params, json_payload)
+        
+        # Try to get from cache first
+        cached_data = self._get_from_cache(cache_key)
+        if cached_data is not None:
+            logger.debug("Returning cached data for endpoint: %s", endpoint)
+            return cached_data
+        
+        # Cache miss - make fresh request
+        logger.debug("Cache miss for endpoint: %s, making fresh request", endpoint)
+        fresh_data = self._make_request(endpoint, params, json_payload)
+        
+        # Cache the fresh data
+        ttl = self._get_cache_ttl(endpoint)
+        self._put_in_cache(cache_key, fresh_data, ttl)
+        
+        return fresh_data
+    
+    def get_cache_stats(self) -> Dict[str, Any]:
+        """
+        Get cache statistics for monitoring.
+        
+        Returns:
+            Dictionary with cache statistics
+        """
+        current_time = time.time()
+        expired_count = 0
+        total_size = 0
+        
+        for cache_key, (data, timestamp, ttl) in self._cache.items():
+            total_size += len(str(data))
+            if current_time - timestamp > ttl:
+                expired_count += 1
+        
+        return {
+            'total_entries': len(self._cache),
+            'expired_entries': expired_count,
+            'cache_size_limit': self.cache_size,
+            'estimated_memory_usage_bytes': total_size,
+            'cache_hit_ratio': getattr(self, '_cache_hits', 0) / max(getattr(self, '_cache_requests', 1), 1)
+        }
+    
+    def clear_cache(self) -> None:
+        """Clear all cached data."""
+        self._cache.clear()
+        logger.info("Cache cleared")
     
     #recipes
     def list_recipes( 
@@ -140,7 +299,7 @@ class WorkatoService:
         if exclude_code is not None:
             params['exclude_code'] = str(exclude_code).lower()
             
-        return self._make_request(endpoint, params=params)
+        return self._make_cached_request(endpoint, params=params)
     
     def get_recipe(self, recipe_id: str, includes: Optional[List[str]] = None) -> Dict[str, Any]:
         """

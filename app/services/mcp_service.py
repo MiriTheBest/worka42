@@ -151,16 +151,6 @@ def validate_list_param(param_value, param_name: str) -> Optional[List[str]]:
         def get(cls, cache_id):
             return cls._cache.get(cache_id)
 
-try:
-    # You don't actually use `tool` directly; you use @app.tool below.
-    # Keeping this import is harmless, but not required.
-    from mcp.server.fastmcp import tool  # unused
-except ImportError:
-    # Fallback if running only as FastAPI (not used for MCP)
-    def tool(name, description):
-        def decorator(func):
-            return func
-        return decorator
 
 try:
     from .workato_service import WorkatoService
@@ -231,28 +221,6 @@ def get_workato_service():
 
     return _workato_service
 
-def validate_list_param(param_value, param_name: str) -> Optional[List[str]]:
-    """Validate and convert list parameters to handle both string and list inputs."""
-    if param_value is None:
-        return None
-
-    # If it's already a list, return as is
-    if isinstance(param_value, list):
-        return param_value
-
-    # If it's a string, try to parse it as a comma-separated list
-    if isinstance(param_value, str):
-        if param_value.strip() == '':
-            return None
-        # Split by comma and strip whitespace
-        return [item.strip() for item in param_value.split(',') if item.strip()]
-
-    # CHANGED: log warning to stderr instead of printing to stdout
-    logger.warning(
-        "%s parameter received unexpected type %s, expected list or string. Returning None.",
-        param_name, type(param_value).__name__,
-    )
-    return None
 
 @app.tool(
     name="get_recipe",
