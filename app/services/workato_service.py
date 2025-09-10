@@ -6,6 +6,9 @@ using only GET endpoints. Data is used to build LLM-ready context via MCP protoc
 """
 
 import os
+import json
+import hashlib
+import time
 import requests
 from typing import Dict, List, Optional, Any
 from urllib.parse import urljoin

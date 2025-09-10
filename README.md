@@ -47,14 +47,26 @@ uv sync
 
 ### 3. Configure MCP
 
-Create a `mcp.json` file in your project root with your Workato API credentials:
+The project includes a smart wrapper script (`run_mcp.py`) that automatically detects your environment and uses the correct Python setup.
+
+**Step 1:** Copy the MCP template to your Cursor settings:
+
+```bash
+# Windows
+copy mcp.json.template %USERPROFILE%\.cursor\mcp.json
+
+# macOS/Linux
+cp mcp.json.template ~/.cursor/mcp.json
+```
+
+**Step 2:** Edit the copied file with your details:
 
 ```json
 {
   "mcpServers": {
     "workato": {
-      "command": "uv",
-      "args": ["run", "python", "app/services/mcp_service.py"],
+      "command": "python",
+      "args": ["/absolute/path/to/worka42/run_mcp.py"],
       "env": {
         "WORKATO_API_BASE_URL": "https://www.workato.com/api/",
         "WORKATO_API_TOKEN": "your_workato_api_token_here"
@@ -63,6 +75,21 @@ Create a `mcp.json` file in your project root with your Workato API credentials:
   }
 }
 ```
+
+**Important:** 
+- Replace `/absolute/path/to/worka42` with your actual project path
+- Replace `your_workato_api_token_here` with your Workato API token
+
+**Step 3:** Restart Cursor to load the new MCP configuration.
+
+### How the Wrapper Script Works
+
+The `run_mcp.py` script automatically detects your environment:
+
+- **If `.venv` exists** (after running `uv sync`): Uses `uv run python app/services/mcp_service.py`
+- **If no `.venv`**: Falls back to direct `python app/services/mcp_service.py`
+
+This ensures compatibility across different Python setups while maintaining the benefits of `uv`'s dependency management.
 
 **⚠️ Important:** Never commit your `mcp.json` file to version control as it contains sensitive API tokens. The file is already added to `.gitignore`.
 
@@ -140,20 +167,57 @@ export LOG_LEVEL="INFO"
 
 1. **"MCP package not available" error**
    - Make sure you've installed all dependencies: `uv sync`
+   - Verify FastMCP is installed: `uv run python -c "import mcp.server.fastmcp"`
 
 2. **"Permission denied" when running**
    - Ensure you have execute permissions on the Python files
    - Try running with `uv run python -m app.services.mcp_service`
 
-3. **AI assistant can't connect**
-   - Verify your `mcp.json` file is properly formatted
-   - Check that the uv command and Python path in `mcp.json` is correct
-   - Ensure the MCP service is running
+3. **AI assistant can't connect or doesn't recognize tools**
+   - **Check MCP configuration location**: Ensure `mcp.json` is in your Cursor settings directory (`~/.cursor/` or `%USERPROFILE%\.cursor\`)
+   - **Verify project path**: Make sure the absolute path in `mcp.json` points to your actual project directory
+   - **Test the wrapper script**: Run `python run_mcp.py` from the project directory to see if it starts without errors
+   - **Check environment variables**: Verify `WORKATO_API_TOKEN` is set correctly in `mcp.json`
+   - **Validate JSON**: Ensure `mcp.json` is valid JSON (no trailing commas, proper quotes)
+   - **Restart Cursor**: Always restart Cursor after making MCP configuration changes
 
-4. **Workato API errors**
+4. **"No tools available" or empty tool list**
+   - **Test the wrapper script**: Run `python run_mcp.py` to verify the MCP server starts correctly
+   - **Check dependencies**: Ensure all dependencies are installed with `uv sync`
+   - **Verify API token**: Test your Workato API token: `uv run python -c "from app.services.workato_service import WorkatoService; WorkatoService().get_user_info()"`
+   - **Check wrapper script**: Ensure `run_mcp.py` is in your project root directory
+
+5. **Workato API errors**
    - Verify your API token is valid and has the necessary permissions
    - Check that the API base URL is correct
    - Ensure your Workato account has API access enabled
+
+### Debug Steps
+
+1. **Test the wrapper script:**
+   ```bash
+   cd /path/to/worka42
+   python run_mcp.py
+   ```
+
+2. **Check if tools are registered:**
+   ```bash
+   uv run python -c "from app.services.mcp_service import app; import asyncio; tools = asyncio.run(app.list_tools()); print('Tools count:', len(tools))"
+   ```
+
+3. **Verify environment and dependencies:**
+   ```bash
+   # Check if dependencies are installed
+   uv run python -c "import mcp.server.fastmcp; print('FastMCP available')"
+   
+   # Check environment variables
+   uv run python -c "import os; print('API Token set:', bool(os.getenv('WORKATO_API_TOKEN')))"
+   ```
+
+4. **Test Workato API connection:**
+   ```bash
+   uv run python -c "from app.services.workato_service import WorkatoService; print('API test:', WorkatoService().get_user_info())"
+   ```
 
 ### Debug Mode
 

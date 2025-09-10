@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "workato": {
+      "command": "python",
+      "args": ["/absolute/path/to/worka42/run_mcp.py"],
+      "env": {
+        "WORKATO_API_BASE_URL": "https://www.workato.com/api/",
+        "WORKATO_API_TOKEN": "YOUR_WORKATO_API_TOKEN_HERE"
+      }
+    }
+  }
+}
