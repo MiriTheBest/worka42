@@ -10,7 +10,7 @@ Model Context Protocol (MCP) is a standard that allows AI assistants to connect 
 
 Before running this service, you'll need:
 
-- **Python 3.9+** installed on your system
+- **Python 3.10+** installed on your system
 - **Git** for cloning the repository
 - **Workato API access** (API token and base URL)
 - **AI assistant that supports MCP** (like Claude Desktop, Cursor, or others)
@@ -234,18 +234,31 @@ export LOG_LEVEL="DEBUG"
 ```
 worka42/
 ├── app/
+│   ├── __init__.py             # Package initialization
 │   ├── services/
+│   │   ├── __init__.py         # Services package initialization
 │   │   ├── mcp_service.py      # Main MCP server
 │   │   └── workato_service.py  # Workato API client
 │   ├── utils/
+│   │   ├── __init__.py         # Utils package initialization
 │   │   ├── logging.py          # Logging configuration
-│   │   └── params.py           # Parameter parsing utilities
+│   │   ├── params.py           # Parameter parsing utilities
+│   │   └── response_helpers.py # Response formatting utilities
 │   ├── pyproject.toml          # Python project configuration
 │   └── uv.lock                 # uv dependency lock file
-├── mcp.json                    # MCP configuration (not in git)
+├── mcp.json.template           # MCP configuration template
 ├── .gitignore                  # Git ignore rules
+├── run_mcp.py                  # MCP server wrapper script
 └── README.md                   # This file
 ```
+
+### Utility Modules
+
+The project includes several utility modules in `app/utils/`:
+
+- **`logging.py`**: Centralized logging configuration using loguru
+- **`params.py`**: Parameter parsing and validation utilities for MCP tools
+- **`response_helpers.py`**: Standardized response formatting functions
 
 ### Adding New MCP Tools
 
