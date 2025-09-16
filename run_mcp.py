@@ -16,6 +16,17 @@ def main():
     script_dir = Path(__file__).parent.absolute()
     mcp_service_path = script_dir / "app" / "services" / "mcp_service.py"
     
+    # Add the script directory to Python path so 'app' package can be found
+    python_path = str(script_dir)
+    if 'PYTHONPATH' in os.environ:
+        python_path = f"{python_path}{os.pathsep}{os.environ['PYTHONPATH']}"
+    
+    # Set up environment with proper Python path
+    env = os.environ.copy()
+    env['PYTHONPATH'] = python_path
+    
+    print(f"DEBUG: Setting PYTHONPATH to: {python_path}")
+    
     # Check if we're in a uv environment
     if os.path.exists(script_dir / ".venv"):
         # Use uv to run the MCP service
@@ -26,7 +37,7 @@ def main():
     
     # Run the MCP service
     try:
-        subprocess.run(cmd, cwd=str(script_dir))
+        subprocess.run(cmd, cwd=str(script_dir), env=env)
     except KeyboardInterrupt:
         print("\nMCP server stopped.")
     except Exception as e:

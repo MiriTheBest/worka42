@@ -89,45 +89,6 @@ def parse_str_list(
 
     return items or None
 
-
-def parse_int_list(
-    value: Any,
-    name: str,
-    *,
-    min_value: Optional[int] = None,
-    max_value: Optional[int] = None,
-    unique: bool = False,
-    max_items: Optional[int] = None,
-) -> Optional[List[int]]:
-    """
-    Normalize a parameter into a list[int].
-
-    Accepts:
-      - list[int|str]: coerced to int
-      - comma-separated string: "1,2,3"
-      - JSON/array-like string: "[1,2]" or "['1','2']"
-      - empty / whitespace-only -> None
-
-    Applies optional min/max bounds per element. Raises ValueError on invalid inputs.
-    """
-    str_items = parse_str_list(value, name, unique=unique, max_items=max_items)
-    if str_items is None:
-        return None
-
-    out: List[int] = []
-    for s in str_items:
-        try:
-            iv = int(s)
-        except (ValueError, TypeError):
-            raise ValueError(f"'{name}' must contain only integers; got {s!r}")
-        if min_value is not None and iv < min_value:
-            raise ValueError(f"'{name}' items must be >= {min_value}; got {iv}")
-        if max_value is not None and iv > max_value:
-            raise ValueError(f"'{name}' items must be <= {max_value}; got {iv}")
-        out.append(iv)
-
-    return out or None
-
 def _is_empty(value: object) -> bool:
     # Treat None, empty string, or whitespace-only string as "not provided"
     return value is None or (isinstance(value, str) and value.strip() == "")

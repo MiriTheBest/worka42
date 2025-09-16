@@ -51,6 +51,27 @@ class WorkatoService:
             'Content-Type': 'application/json',
             'Accept': 'application/json'
         })
+        
+        # Initialize cache
+        from collections import OrderedDict
+        self._cache = OrderedDict()
+        self.cache_size = 1000  # Maximum number of cache entries
+        self._cache_hits = 0
+        self._cache_requests = 0
+        
+        # Cache TTL settings (in seconds)
+        self.cache_ttl = {
+            'recipes': 300,  # 5 minutes
+            'recipe_details': 600,  # 10 minutes
+            'connections': 1800,  # 30 minutes
+            'lookup_tables': 1800,  # 30 minutes
+            'tags': 3600,  # 1 hour
+            'members': 3600,  # 1 hour
+            'folders': 3600,  # 1 hour
+            'projects': 3600,  # 1 hour
+            'activity_logs': 300,  # 5 minutes
+            'default': 300  # 5 minutes
+        }
     
     def _make_request(self, endpoint: str, params: Optional[Dict[str, Any]] = None, json_payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
@@ -205,35 +226,7 @@ class WorkatoService:
         
         return fresh_data
     
-    def get_cache_stats(self) -> Dict[str, Any]:
-        """
-        Get cache statistics for monitoring.
         
-        Returns:
-            Dictionary with cache statistics
-        """
-        current_time = time.time()
-        expired_count = 0
-        total_size = 0
-        
-        for cache_key, (data, timestamp, ttl) in self._cache.items():
-            total_size += len(str(data))
-            if current_time - timestamp > ttl:
-                expired_count += 1
-        
-        return {
-            'total_entries': len(self._cache),
-            'expired_entries': expired_count,
-            'cache_size_limit': self.cache_size,
-            'estimated_memory_usage_bytes': total_size,
-            'cache_hit_ratio': getattr(self, '_cache_hits', 0) / max(getattr(self, '_cache_requests', 1), 1)
-        }
-    
-    def clear_cache(self) -> None:
-        """Clear all cached data."""
-        self._cache.clear()
-        logger.info("Cache cleared")
-    
     #recipes
     def list_recipes( 
         self,
@@ -267,7 +260,7 @@ class WorkatoService:
             stop_cause: Filter by reason the recipe stopped.
             updated_after: Include recipes updated after this ISO 8601 timestamp.
             includes: A list of additional fields to include in the response (e.g., ["tags"]).
-            exclude_code: If True, excludes the recipe code from the response.
+            exclude_code: If True, excludes the recipe code from the response (This can help avoid timeouts or 500 errors when recipes have complex or lengthy code).
 
         Returns:
             A dictionary containing the recipe list and metadata.
@@ -644,20 +637,34 @@ class WorkatoService:
     ) -> Dict[str, Any]:
         """
         Retrieves detailed activity audit log records with filtering and pagination.
+        
+        Retrieves detailed information on activities within a specific environment. You can use query parameters to filter the activity audit log by resource types, such as recipes and connections, or event types, such as creating or deleting recipes.
+        
+        The response includes two primary elements:
+        - data: An array of objects, each representing a log entry
+        - total: The total number of log entries returned
+        
+        Each log entry contains:
+        - workspace: Workspace ID, name, email, and environment
+        - user: User ID, name, and email  
+        - details: Additional information about the request (IP address, user agent, activity description)
+        - resource: Resource involved (ID, name, type, email, email_confirmed_at)
 
         Args:
-            page_size: Number of results per page (max 100).
-            page_after: The starting point for the next set of results (cursor).
-            from_time: Start of the time range in ISO 8601 format (e.g., "2024-06-30T00:00:00Z").
-            to_time: End of the time range in ISO 8601 format.
-            users_ids: A list of user IDs to filter by.
-            include_resource_types: A list of resource types to include.
-            exclude_resource_types: A list of resource types to exclude.
-            include_event_types: A list of event types to include.
-            exclude_event_types: A list of event types to exclude.
+            page_size: Number of results per page (default: 20, max: 100)
+            page_after: Starting point for the next set of results based on the last result of the current page
+            from_time: Start of time range in ISO 8601 format (YYYY-MM-DDTHH:mm:ss.SSSZ)
+            to_time: End of time range in ISO 8601 format (YYYY-MM-DDTHH:mm:ss.SSSZ)
+            users_ids: Filter logs to include activities performed by specified user IDs
+            include_resource_types: Filter logs to include activities related to specified resource types
+            exclude_resource_types: Exclude activities related to specified resource types
+            include_event_types: Filter logs to include activities of specified event types
+            exclude_event_types: Exclude activities of the specified event types
 
         Returns:
             A dictionary containing activity log records and metadata.
+            
+        Note: All data centers use Pacific Daylight Time (PDT). When specifying timezone in from_time and to_time parameters, the system converts it to and displays it as PDT.
         """
         endpoint = "activity_logs"
         params = {}
@@ -865,7 +872,7 @@ class WorkatoService:
             
         return self._make_request(endpoint, params=params)  
     
-    def get_project_build(self, build_id: str) -> Dict[str, Any]:   #what is project build
+    def get_project_build(self, build_id: str) -> Dict[str, Any]:
         """
         Retrieves a project build by its unique ID.
         
