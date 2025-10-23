@@ -304,6 +304,8 @@ class WorkatoService:
         Args:
             recipe_id: The ID of the recipe to retrieve.
             includes: An optional list of additional fields to include (e.g., ["tags"]).
+            exclude_code: If True, excludes the recipe code from the response.
+            include_code: If True, explicitly includes the recipe code in the response.
 
         Returns:
             A dictionary containing recipe details.

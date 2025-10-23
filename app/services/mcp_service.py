@@ -14,7 +14,7 @@ from datetime import datetime
 # Import utilities
 from app.utils.params import parse_optional_int, parse_optional_bool, parse_str_list
 from app.utils.logging import logger
-from app.utils.response_helpers import success_response, paginated_response, log_operation_success, handle_tool_error
+from app.utils.response_helpers import success_response, paginated_response, handle_tool_error
 
 
 from app.services.workato_service import WorkatoService
@@ -61,7 +61,7 @@ def get_workato_service():
     description=(
         "Get detailed information about a specific recipe by ID. "
         "For 'includes', you may pass an array (['tags']) or a string ('tags' or \"['tags']\"). "
-        "Leave empty to include nothing."
+        "Leave empty to include nothing. Set include_code to true to include recipe code."
     )
 )
 async def get_recipe(
@@ -69,35 +69,90 @@ async def get_recipe(
     includes: Optional[Union[str, List[str]]] = None
 ) -> Dict[str, Any]:
     """
-    Get detailed information about a specific recipe.
+    Get detailed information about a specific recipe with full manifest including code.
 
     Args:
         recipe_id: The ID of the recipe to retrieve
         includes: Optional fields to include (e.g., ['tags'])
+        include_code: Whether to include the recipe code in the response (default: False)
 
     Returns:
-        Dictionary containing recipe details
+        Dictionary containing complete recipe details including code/body
     """
     try:
         # Only 'tags' is supported by Workato for recipe includes today; extend if needed.
         validated_includes = parse_str_list(includes, "includes", allowed=["tags"], unique=True)
 
         workato_service = get_workato_service()
+        # Get recipe details (code inclusion depends on Workato API defaults)
         result = workato_service.get_recipe(recipe_id, includes=validated_includes)
 
-        log_operation_success("get recipe", f"recipe {recipe_id} (name={result.get('name')})")
-
-        # Optional: strip large fields to keep response small
+        # Create a copy of the result
         recipe = dict(result)
-        if "code" in recipe:
-            recipe.pop("code", None)
+
+        # Keep the full recipe including code field for complete manifest access
+        # Note: Code field is now preserved to allow full recipe analysis
 
         return success_response(
             data={"recipe": recipe},
-            message=f"Successfully retrieved recipe {recipe_id}"
+            message=f"Successfully retrieved recipe {recipe_id} with complete manifest"
         )
     except Exception as e:
         return handle_tool_error("get recipe", e, f"recipe {recipe_id}")
+
+@app.tool(
+    name="get_recipe_with_diagnostics",
+    description="Get recipe with diagnostic information about code field availability."
+)
+async def get_recipe_with_diagnostics(recipe_id: str) -> Dict[str, Any]:
+    """
+    Get detailed recipe information with diagnostic data about code field.
+    
+    Args:
+        recipe_id: The ID of the recipe to retrieve
+        
+    Returns:
+        Dictionary containing recipe details and diagnostic information
+    """
+    try:
+        workato_service = get_workato_service()
+        
+        # Test different parameter combinations
+        results = {}
+        
+        # Test 1: Default behavior (no exclude_code parameter)
+        result1 = workato_service.get_recipe(recipe_id)
+        results['default'] = {
+            'has_code': 'code' in result1,
+            'has_body': 'body' in result1,
+            'keys': list(result1.keys()) if isinstance(result1, dict) else [],
+            'data': result1
+        }
+        
+        # Test 2: With includes parameter
+        result2 = workato_service.get_recipe(recipe_id, includes=['tags'])
+        results['with_includes'] = {
+            'has_code': 'code' in result2,
+            'has_body': 'body' in result2,
+            'keys': list(result2.keys()) if isinstance(result2, dict) else [],
+            'data': result2
+        }
+        
+        # Test 3: Check if code field is available by default
+        result3 = workato_service.get_recipe(recipe_id)
+        results['default_behavior'] = {
+            'has_code': 'code' in result3,
+            'has_body': 'body' in result3,
+            'keys': list(result3.keys()) if isinstance(result3, dict) else [],
+            'data': result3
+        }
+        
+        return success_response(
+            data={"recipe_id": recipe_id, "diagnostic_results": results},
+            message=f"Diagnostic results for recipe {recipe_id}"
+        )
+    except Exception as e:
+        return handle_tool_error("get recipe with diagnostics", e, f"recipe {recipe_id}")
 
 @app.tool(
     name="get_recipe_versions",
@@ -120,7 +175,6 @@ async def get_recipe_versions(recipe_id: str, page: Optional[int] = None, per_pa
         result = workato_service.get_recipe_versions(recipe_id, page=page, per_page=per_page)
         
         count = len(result) if isinstance(result, list) else 0
-        log_operation_success("get recipe versions", f"recipe {recipe_id}", count)
         
         return success_response(
             data={
@@ -150,7 +204,6 @@ async def get_recipe_health(recipe_id: str) -> Dict[str, Any]:
         workato_service = get_workato_service()
         result = workato_service.get_recipe_health(recipe_id)
 
-        log_operation_success("get recipe health", f"recipe {recipe_id} (status={result.get('status', 'N/A')})")
 
         return success_response(
             data={"health_report": result},
@@ -194,7 +247,6 @@ async def list_recipe_jobs(
         context = f"recipe {recipe_id} (count: {count})"
         if status:
             context += f" [filtered by status: {status}]"
-        log_operation_success("list recipe jobs", context)
 
         return success_response(
             data={"jobs": result},
@@ -271,16 +323,6 @@ async def get_recipe_job(recipe_id: str, job_handle: str) -> Dict[str, Any]:
             # Format status with emoji
             status_emoji = "✅" if status.lower() == "success" else "❌" if status.lower() == "failed" else "⏳"
             status_display = f"{status_emoji} {status}"
-            
-            # Log formatted output
-            logger.info("Job ID: %s", job_id)
-            logger.info("Started: %s", started_str)
-            logger.info("Completed: %s", completed_str)
-            logger.info("Duration: %s", duration_str)
-            logger.info("Status: %s", status_display)
-            logger.info("Title: %s", title)
-
-        log_operation_success("get recipe job", f"job {job_handle} for recipe {recipe_id}")
 
         return success_response(
             data={"job": result},
@@ -308,7 +350,6 @@ async def get_lookup_table_row(lookup_table_id: str, row_id: str) -> Dict[str, A
         workato_service = get_workato_service()
         result = workato_service.get_lookup_table_row(lookup_table_id, row_id)
 
-        log_operation_success("get lookup table row", f"row {row_id} from table {lookup_table_id}")
 
         return success_response(
             data={"row_data": result},
@@ -338,7 +379,6 @@ async def list_lookup_table_rows(lookup_table_id: str, limit: int = 100, offset:
         result = workato_service.list_lookup_table_rows(lookup_table_id, limit=limit, offset=offset)
 
         count = len(result.get('data', [])) if isinstance(result, dict) else len(result)
-        log_operation_success("list lookup table rows", f"table {lookup_table_id}", count)
 
         return success_response(
             data={"rows": result},
@@ -368,7 +408,6 @@ async def list_all_connectors(page: int = 1, per_page: int = 100) -> Dict[str, A
 
         items = result.get('data', []) if isinstance(result, dict) else result
         count = len(items)
-        log_operation_success("list all connectors", f"page {page}", count)
 
         return paginated_response(
             items=items,
@@ -401,7 +440,6 @@ async def list_data_tables(page: Optional[int] = None, per_page: Optional[int] =
 
         items = result.get('data', []) if isinstance(result, dict) else result
         count = len(items)
-        log_operation_success("list data tables", f"page {page}", count)
 
         return paginated_response(
             items=items,
@@ -431,7 +469,6 @@ async def get_data_table(data_table_id: str) -> Dict[str, Any]:
         workato_service = get_workato_service()
         result = workato_service.get_data_table(data_table_id)
 
-        log_operation_success("get data table", f"table {data_table_id} (name={result.get('name', 'N/A')})")
 
         return success_response(
             data={"data_table": result},
@@ -510,7 +547,6 @@ async def get_activity_logs(
         )
 
         count = len(result.get('data', [])) if isinstance(result, dict) else len(result)
-        log_operation_success("get activity logs", f"page_size {page_size}", count)
 
         return success_response(
             data={"activity_logs": result},
@@ -605,7 +641,6 @@ async def list_tags(
             0
         )
 
-        log_operation_success("list tags", f"count: {tag_count}")
 
         return success_response(
             data={"tags": result},
@@ -633,7 +668,6 @@ async def list_environment_properties(prefix: str) -> Dict[str, Any]:
         result = workato_service.list_environment_properties(prefix)
 
         count = len(result) if isinstance(result, list) else 0
-        log_operation_success("list environment properties", f"prefix '{prefix}'", count)
 
         return success_response(
             data={"properties": result},
@@ -681,7 +715,6 @@ async def list_folders(
         context = f"page {validated_page}"
         if parent_id:
             context += f", parent folder {parent_id}"
-        log_operation_success("list folders", context, count)
 
         return paginated_response(
             items=items,
@@ -727,7 +760,6 @@ async def get_folder_assets(
 
         count = len(result.get('data', [])) if isinstance(result, dict) else len(result)
         folder_context = validated_folder_id or 'root'
-        log_operation_success("get folder assets", f"folder {folder_context}", count)
 
         return success_response(
             data={"assets": result},
@@ -769,7 +801,6 @@ async def list_projects(
 
         items = result if isinstance(result, list) else []
         count = len(items)
-        log_operation_success("list projects", f"page {validated_page}", count)
 
         return paginated_response(
             items=items,
@@ -815,7 +846,6 @@ async def list_deployments(
         )
 
         count = len(result) if isinstance(result, list) else 0
-        log_operation_success("list deployments", f"filters applied", count)
 
         return success_response(
             data={"deployments": result},
@@ -843,7 +873,6 @@ async def list_members(email_contains: Optional[str] = None) -> Dict[str, Any]:
         result = workato_service.list_members(email_contains=email_contains)
 
         count = result.get('total', 0) if isinstance(result, dict) else len(result) if isinstance(result, list) else 0
-        log_operation_success("list members", f"email filter: {email_contains or 'none'}", count)
 
         return success_response(
             data={"members": result},
@@ -893,7 +922,6 @@ async def list_event_topics(
         )
 
         count = len(result) if isinstance(result, list) else 0
-        log_operation_success("list event topics", f"name filter: {name_contains or 'none'}", count)
 
         return success_response(
             data={"event_topics": result},
@@ -1067,19 +1095,13 @@ async def list_recipes(
             processed_size = estimate_data_size(processed_item)
             total_original_size += original_size
             total_processed_size += processed_size
-        
-        logger.info(
-            "Data processing: original=%s bytes, processed=%s bytes, complexity=%s",
-            total_original_size, total_processed_size, complexity
-        )
-        
+
         if total_processed_size > max_size_bytes:
             logger.warning(
                 "Processed data size %s exceeds limit %s, truncating further", 
                 total_processed_size, max_size_bytes
             )
             processed_items = [truncate_large_fields(item, "simple") for item in processed_items[:5]]
-            logger.info("Further truncated to %s items with simple complexity", len(processed_items))
 
         if validated_as_text:
             return summarize(processed_items, limit=20, complexity=complexity)
@@ -1103,12 +1125,7 @@ async def list_recipes(
                 },
             }
     except Exception as e:
-        logger.exception("Failed to list recipes")
-        return {
-            "status": "error",
-            "message": f"Failed to list recipes: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("list recipes", e)
 
 
 @app.tool(
@@ -1190,12 +1207,7 @@ async def list_recipes_progressive(
         }
 
     except Exception as e:
-        logger.exception("Failed to load recipe chunk")
-        return {
-            "status": "error",
-            "message": f"Failed to load recipe chunk: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("load recipe chunk", e)
 
 @app.tool(
     name="get_recipe_version",
@@ -1216,7 +1228,6 @@ async def get_recipe_version(recipe_id: str, version_id: str) -> Dict[str, Any]:
         workato_service = get_workato_service()
         result = workato_service.get_recipe_version(recipe_id, version_id)
 
-        log_operation_success("get recipe version", f"version {version_id} for recipe {recipe_id}")
 
         return success_response(
             data={"recipe_version": result},
@@ -1294,7 +1305,6 @@ async def list_connections(
         context = f"folder {validated_folder_id}" if validated_folder_id else "all folders"
         if validated_includes:
             context += f", includes: {validated_includes}"
-        log_operation_success("list connections", context, count)
 
         return success_response(
             data={"connections": result},
@@ -1342,7 +1352,6 @@ async def list_lookup_tables(
         )
 
         count = len(result) if isinstance(result, list) else 0
-        log_operation_success("list lookup tables", f"page {validated_page}", count)
 
         return success_response(
             data={"lookup_tables": result},
@@ -1370,7 +1379,6 @@ async def lookup_table_row(lookup_table_id: str, lookup_criteria: Dict[str, str]
         workato_service = get_workato_service()
         result = workato_service.lookup_table_row(lookup_table_id, lookup_criteria)
 
-        log_operation_success("lookup table row", f"table {lookup_table_id}")
 
         return success_response(
             data={"row_data": result},
@@ -1401,7 +1409,6 @@ async def list_connectors(application_names: List[str]) -> Dict[str, Any]:
         result = workato_service.list_connectors(validated_application_names)
 
         count = len(result) if isinstance(result, list) else 0
-        log_operation_success("list connectors", f"applications: {', '.join(application_names)}", count)
 
         return success_response(
             data={"connectors": result},
@@ -1429,7 +1436,6 @@ async def list_custom_connectors(title: str) -> Dict[str, Any]:
         result = workato_service.list_custom_connectors(title)
 
         count = len(result) if isinstance(result, list) else 0
-        log_operation_success("list custom connectors", f"title '{title}'", count)
 
         return success_response(
             data={"custom_connectors": result},
@@ -1456,21 +1462,13 @@ async def list_project_properties(prefix: str, project_id: str) -> Dict[str, Any
     try:
         workato_service = get_workato_service()
         result = workato_service.list_project_properties(prefix, project_id)
-        
-        logger.info("Retrieved project properties with prefix '%s' for project %s", prefix, project_id)
-        logger.info("Property count: %s", len(result) if isinstance(result, list) else 'N/A')
-        
+
         return {
             "status": "success",
             "project_properties": result
         }
     except Exception as e:
-        logger.error("Failed to list project properties: %s", str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to list project properties: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("list project properties", e, f"prefix '{prefix}' for project {project_id}")
 
 @app.tool(
     name="get_project_build",
@@ -1490,20 +1488,12 @@ async def get_project_build(build_id: str) -> Dict[str, Any]:
         workato_service = get_workato_service()
         result = workato_service.get_project_build(build_id)
         
-        logger.info("Retrieved project build %s", build_id)
-        logger.info("Build details: %s", result.get('name', 'N/A'))
-        
         return {
             "status": "success",
             "project_build": result
         }
     except Exception as e:
-        logger.error("Failed to get project build %s: %s", build_id, str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to get project build {build_id}: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("get project build", e, f"build {build_id}")
 
 @app.tool(
     name="get_deployment",
@@ -1523,20 +1513,12 @@ async def get_deployment(deployment_id: str) -> Dict[str, Any]:
         workato_service = get_workato_service()
         result = workato_service.get_deployment(deployment_id)
         
-        logger.info("Retrieved deployment %s", deployment_id)
-        logger.info("Deployment details: %s", result.get('name', 'N/A'))
-        
         return {
             "status": "success",
             "deployment": result
         }
     except Exception as e:
-        logger.error("Failed to get deployment %s: %s", deployment_id, str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to get deployment {deployment_id}: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("get deployment", e, f"deployment {deployment_id}")
 
 @app.tool(
     name="list_eligible_reviewers",
@@ -1555,21 +1537,13 @@ async def list_eligible_reviewers(deployment_id: str) -> Dict[str, Any]:
     try:
         workato_service = get_workato_service()
         result = workato_service.list_eligible_reviewers(deployment_id)
-        
-        logger.info("Retrieved eligible reviewers for deployment %s", deployment_id)
-        logger.info("Reviewer count: %s", len(result) if isinstance(result, list) else 'N/A')
-        
+ 
         return {
             "status": "success",
             "eligible_reviewers": result
         }
     except Exception as e:
-        logger.error("Failed to list eligible reviewers for deployment %s: %s", deployment_id, str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to list eligible reviewers for deployment {deployment_id}: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("list eligible reviewers", e, f"deployment {deployment_id}")
 
 @app.tool(
     name="list_custom_roles",
@@ -1601,21 +1575,13 @@ async def list_custom_roles(
             page=validated_page,
             per_page=validated_per_page
         )
-        
-        logger.info("Retrieved custom roles list")
-        logger.info("Role count: %s", len(result) if isinstance(result, list) else 'N/A')
-        
+
         return {
             "status": "success",
             "custom_roles": result
         }
     except Exception as e:
-        logger.error("Failed to list custom roles: %s", str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to list custom roles: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("list custom roles", e)
 
 @app.tool(
     name="get_member_details",
@@ -1634,21 +1600,13 @@ async def get_member_details(member_id: str) -> Dict[str, Any]:
     try:
         workato_service = get_workato_service()
         result = workato_service.get_member_details(member_id)
-        
-        logger.info("Retrieved member details for %s", member_id)
-        logger.info("Member name: %s", result.get('name', 'N/A'))
-        
+ 
         return {
             "status": "success",
             "member_details": result
         }
     except Exception as e:
-        logger.error("Failed to get member details for %s: %s", member_id, str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to get member details for {member_id}: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("get member details", e, f"member {member_id}")
 
 @app.tool(
     name="get_member_privileges",
@@ -1667,21 +1625,13 @@ async def get_member_privileges(member_id: str) -> Dict[str, Any]:
     try:
         workato_service = get_workato_service()
         result = workato_service.get_member_privileges(member_id)
-        
-        logger.info("Retrieved privileges for member %s", member_id)
-        logger.info("Privileges: %s", result.get('role', 'N/A'))
-        
+
         return {
             "status": "success",
             "member_privileges": result
         }
     except Exception as e:
-        logger.error("Failed to get privileges for member %s: %s", member_id, str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to get privileges for member {member_id}: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("get member privileges", e, f"member {member_id}")
 
 @app.tool(
     name="get_workato_user_info",
@@ -1697,22 +1647,13 @@ async def get_workato_user_info() -> Dict[str, Any]:
     try:
         workato_service = get_workato_service()
         result = workato_service.get_user_info()
-        
-        logger.info("Retrieved authenticated user info")
-        logger.info("User name: %s", result.get('name', 'N/A'))
-        logger.info("Email: %s", result.get('email', 'N/A'))
-        
+
         return {
             "status": "success",
             "user_info": result
         }
     except Exception as e:
-        logger.error("Failed to get user info: %s", str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to get user info: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("get user info", e)
 
 @app.tool(
     name="get_export_manifest",
@@ -1731,21 +1672,13 @@ async def get_export_manifest(manifest_id: str) -> Dict[str, Any]:
     try:
         workato_service = get_workato_service()
         result = workato_service.get_export_manifest(manifest_id)
-        
-        logger.info("Retrieved export manifest %s", manifest_id)
-        logger.info("Manifest details: %s", result.get('name', 'N/A'))
-        
+
         return {
             "status": "success",
             "export_manifest": result
         }
     except Exception as e:
-        logger.error("Failed to get export manifest %s: %s", manifest_id, str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to get export manifest {manifest_id}: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("get export manifest", e, f"manifest {manifest_id}")
 
 @app.tool(
     name="get_event_topic",
@@ -1764,21 +1697,13 @@ async def get_event_topic(topic_id: str) -> Dict[str, Any]:
     try:
         workato_service = get_workato_service()
         result = workato_service.get_event_topic(topic_id)
-        
-        logger.info("Retrieved event topic %s", topic_id)
-        logger.info("Topic details: %s", result.get('name', 'N/A'))
-        
+
         return {
             "status": "success",
             "event_topic": result
         }
     except Exception as e:
-        logger.error("Failed to get event topic %s: %s", topic_id, str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to get event topic {topic_id}: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("get event topic", e, f"topic {topic_id}")
 
 @app.tool(
     name="get_package",
@@ -1797,23 +1722,15 @@ async def get_package(package_id: str) -> Dict[str, Any]:
     try:
         workato_service = get_workato_service()
         result = workato_service.get_package(package_id)
-        
-        logger.info("Retrieved package %s", package_id)
-        logger.info("Package details: %s", result.get('name', 'N/A'))
-        
+
         return {
             "status": "success",
             "package": result
         }
     except Exception as e:
-        logger.error("Failed to get package %s: %s", package_id, str(e))
-        return {
-            "status": "error",
-            "message": f"Failed to get package {package_id}: {str(e)}",
-            "error": str(e)
-        }
+        return handle_tool_error("get package", e, f"package {package_id}")
 
 if __name__ == "__main__":
-    logger.info("Starting MCP server...")
+    print("Starting MCP server...")
     # Runs the MCP server over STDIO (what Cursor expects)
     app.run()

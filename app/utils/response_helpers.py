@@ -107,26 +107,6 @@ def paginated_response(
     return response
 
 
-def log_operation_success(operation: str, context: Optional[str] = None, count: Optional[int] = None):
-    """
-    Standardized success logging for MCP tools.
-    
-    Args:
-        operation: Description of the successful operation
-        context: Optional additional context (e.g., resource ID)
-        count: Optional count of items processed
-    """
-    from app.utils.logging import logger
-    
-    message = f"Successfully {operation}"
-    if context:
-        message += f" {context}"
-    if count is not None:
-        message += f" (count: {count})"
-        
-    logger.info(message)
-
-
 def handle_tool_error(operation: str, error: Exception, context: Optional[str] = None) -> Dict[str, Any]:
     """
     Standardized error handling for MCP tools.
